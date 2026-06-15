@@ -1,38 +1,31 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
-interface Point3D {
-  x: number;
+interface Star {
+  x: number; // 3D coordinates relative to center
   y: number;
   z: number;
-  baseX: number;
-  baseY: number;
-  baseZ: number;
-  size: number;
   color: string;
-  name?: string;
-  pulseSpeed?: number;
-  pulsePhase?: number;
-  clusterId?: number;
-}
-
-interface DataPacket {
-  fromIdx: number;
-  toIdx: number;
-  progress: number;
-  speed: number;
-  color: string;
-}
-
-interface AmbientSpark {
-  x: number;
-  y: number;
-  z: number;
-  speedX: number;
-  speedY: number;
-  speedZ: number;
   size: number;
-  brightness: number;
   phase: number;
+}
+
+interface NebulaCloud {
+  x: number;
+  y: number;
+  baseSize: number;
+  color: string;
+  driftX: number;
+  driftY: number;
+  seed: number;
+}
+
+interface ShootingStar {
+  x: number;
+  y: number;
+  length: number;
+  speed: number;
+  angle: number;
+  opacity: number;
 }
 
 interface CyberBackgroundProps {
@@ -48,20 +41,25 @@ export const CyberBackground: React.FC<CyberBackgroundProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Core 3D engine elements stored in refs to maintain perfect 60FPS
-  const nodesRef = useRef<Point3D[]>([]);
-  const connectionsRef = useRef<{ from: number; to: number; intensity: number }[]>([]);
-  const packetsRef = useRef<DataPacket[]>([]);
-  const sparksRef = useRef<AmbientSpark[]>([]);
-  const cameraRef = useRef({ x: 0, y: 0, z: -800, rx: 0, ry: 0 });
-  const internalMouseRef = useRef({ x: 0, y: 0, targetX: 0, targetY: 0 });
-
-  // Persistent scrolling state tracking refs
+  // Mode switcher states
+  const [sequenceValid, setSequenceValid] = useState(false);
+  const imagesRef = useRef<HTMLImageElement[]>([]);
+  
+  // High luxury interactive system state trackers stored in refs to run at persistent, lag-free 60FPS
+  const starsRef = useRef<Star[]>([]);
+  const nebulaCloudsRef = useRef<NebulaCloud[]>([]);
+  const shootingStarsRef = useRef<ShootingStar[]>([]);
+  
   const scrollProgressRef = useRef(scrollProgress);
   const activeSectionRef = useRef(activeSection);
+  
+  // Interpolated smooth states for cinematic inertia
   const lerpedScrollProgressRef = useRef(scrollProgress);
+  const scrollSpeedRef = useRef(0);
+  const lastScrollProgressRef = useRef(scrollProgress);
+  const mouseRef = useRef({ x: 0, y: 0, targetX: 0, targetY: 0 });
 
-  // Capture prop transitions immediately in refs to keep the main canvas loop seamless and reactive
+  // Update immediately upon props change
   useEffect(() => {
     scrollProgressRef.current = scrollProgress;
   }, [scrollProgress]);
@@ -70,674 +68,535 @@ export const CyberBackground: React.FC<CyberBackgroundProps> = ({
     activeSectionRef.current = activeSection;
   }, [activeSection]);
 
-  // Handle cursor movement interpolation
   useEffect(() => {
-    internalMouseRef.current.targetX = mousePos.x;
-    internalMouseRef.current.targetY = mousePos.y;
+    mouseRef.current.targetX = mousePos.x;
+    mouseRef.current.targetY = mousePos.y;
   }, [mousePos]);
 
+  // Preloading image sequence
+  useEffect(() => {
+    let active = true;
+
+    // A comprehensive set of schemas to try: testing multiple standard naming configurations and folder offsets
+    const formatsToTest = [
+      { prefix: '/assets/frames/frame_', padding: 3, ext: '.png' },
+      { prefix: '/assets/frames/', padding: 4, ext: '.png' },
+      { prefix: '/frames/frame_', padding: 3, ext: '.png' },
+      { prefix: '/frames/', padding: 4, ext: '.png' },
+      { prefix: '/assets/frames/frame_', padding: 1, ext: '.png' },
+      { prefix: '/assets/0001', padding: 4, ext: '.png' },
+      { prefix: '/assets/frame_', padding: 3, ext: '.png' },
+      { prefix: '/assets/frame_', padding: 3, ext: '.jpg' },
+      { prefix: '/assets/frame_', padding: 3, ext: '.jpeg' },
+      { prefix: '/assets/frame_', padding: 3, ext: '.webp' },
+    ];
+
+    const testLoad = (src: string): Promise<boolean> => {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve(true);
+        img.onerror = () => resolve(false);
+        img.src = src;
+      });
+    };
+
+    const padIndex = (idx: number, padding: number) => {
+      if (padding === 4) return String(idx).padStart(4, '0');
+      if (padding === 3) return String(idx).padStart(3, '0');
+      return String(idx);
+    };
+
+    const findValidSequence = async () => {
+      for (const format of formatsToTest) {
+        // Test loading both index 1 and index 0 as potential sequence starts
+        const src1 = `${format.prefix}${padIndex(1, format.padding)}${format.ext}`;
+        const src0 = `${format.prefix}${padIndex(0, format.padding)}${format.ext}`;
+        
+        const ok1 = await testLoad(src1);
+        if (ok1 && active) return { prefix: format.prefix, padding: format.padding, ext: format.ext, startIdx: 1 };
+        
+        const ok0 = await testLoad(src0);
+        if (ok0 && active) return { prefix: format.prefix, padding: format.padding, ext: format.ext, startIdx: 0 };
+      }
+      return null;
+    };
+
+    const loadAllFrames = async () => {
+      const match = await findValidSequence();
+      if (!match) {
+        console.log('No cinematic frame sequence files found. Falling back to 3D Space & Gaseous Stars Canvas mode.');
+        if (active) setSequenceValid(false);
+        return;
+      }
+
+      console.log(`Cinematic frame sequence detected! Pattern: ${match.prefix}[padding ${match.padding}]${match.ext}`);
+      const totalToLoad = 150; // Standard density search target (can scale up to find all available frames)
+      let consecutiveFails = 0;
+      const loadedImages: HTMLImageElement[] = [];
+
+      // Load frames sequentially in a fast batch promise flow
+      const loadPromises: Promise<HTMLImageElement | null>[] = [];
+      
+      for (let i = 0; i < totalToLoad; i++) {
+        const idx = match.startIdx + i;
+        const src = `${match.prefix}${padIndex(idx, match.padding)}${match.ext}`;
+        
+        loadPromises.push(new Promise<HTMLImageElement | null>((resolve) => {
+          const img = new Image();
+          img.onload = () => resolve(img);
+          img.onerror = () => resolve(null);
+          img.src = src;
+        }));
+      }
+
+      const results = await Promise.all(loadPromises);
+      const successfulFrames = results.filter((img): img is HTMLImageElement => img !== null);
+
+      if (successfulFrames.length > 5 && active) {
+        imagesRef.current = successfulFrames;
+        setSequenceValid(true);
+        console.log(`Successfully caching ${successfulFrames.length} custom animation frames. Active scroll scrubbing enabled!`);
+      } else {
+        console.log('Fewer than 5 frames loaded. Falling back to beautiful 3D particle star-travel vector mode.');
+        if (active) setSequenceValid(false);
+      }
+    };
+
+    loadAllFrames();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Set up 3D Scene configurations (Calculated initially on load)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let animationFrameId: number;
+    let animFrameId: number;
     let width = (canvas.width = window.innerWidth);
     let height = (canvas.height = window.innerHeight);
 
+    // Initialize 3D Stars relative to a deep space fov coordinate system
+    const initStars = () => {
+      const arr: Star[] = [];
+      const numStars = 500;
+      const palette = ['#e0f7fa', '#ffffff', '#cfd8dc', '#18ffff', '#e0f2fe'];
+      for (let i = 0; i < numStars; i++) {
+        arr.push({
+          x: (Math.random() - 0.5) * 3000,
+          y: (Math.random() - 0.5) * 3000,
+          z: Math.random() * 2000,
+          color: palette[Math.floor(Math.random() * palette.length)],
+          size: 0.6 + Math.random() * 2.2,
+          phase: Math.random() * Math.PI * 2,
+        });
+      }
+      starsRef.current = arr;
+    };
+
+    // Initialize gaseous nebula clouds distributed across screenspace
+    const initNebulae = () => {
+      nebulaCloudsRef.current = [
+        {
+          x: width * 0.2,
+          y: height * 0.4,
+          baseSize: 450,
+          color: 'rgba(6, 182, 212, 0.08)',
+          driftX: 0.02,
+          driftY: 0.015,
+          seed: Math.random(),
+        },
+        {
+          x: width * 0.8,
+          y: height * 0.3,
+          baseSize: 550,
+          color: 'rgba(124, 58, 237, 0.09)',
+          driftX: -0.01,
+          driftY: 0.02,
+          seed: Math.random() + 1,
+        },
+        {
+          x: width * 0.5,
+          y: height * 0.7,
+          baseSize: 600,
+          color: 'rgba(219, 39, 119, 0.05)',
+          driftX: 0.015,
+          driftY: -0.01,
+          seed: Math.random() + 2,
+        },
+      ];
+    };
+
+    initStars();
+    initNebulae();
+
+    // Handle resize
     const handleResize = () => {
       if (!canvas) return;
       width = canvas.width = window.innerWidth;
       height = canvas.height = window.innerHeight;
+      initNebulae();
     };
     window.addEventListener('resize', handleResize, { passive: true });
 
-    // Initialize 3D Neural Nodes distributed in space
-    const nodes: Point3D[] = [];
-    const colors = [
-      '#06b6d4', // Bright cyan
-      '#3598db', // Cyber blue
-      '#00ffff', // Electric teal
-      '#0891b2', // Core cyan
-      '#1e40af', // Deep blue
-    ];
-
-    // Section-specific neural cluster centers mapped exactly to the 8 system tabs
-    const sectionHubs = [
-      { x: 0, y: 0, z: 0 },         // 0: HERO (Center)
-      { x: -300, y: 150, z: 300 },   // 1: ABOUT (Profile summary)
-      { x: 300, y: -180, z: 600 },   // 2: TIME (Timeline historic track)
-      { x: 500, y: 350, z: 900 },    // 3: SKILLS (Skills cognitive matrix)
-      { x: -350, y: -350, z: 1200 }, // 4: FLAGS (Certifications)
-      { x: 250, y: 200, z: 1500 },   // 5: CODE (Schematic Deployments)
-      { x: 0, y: 0, z: 1800 },       // 6: ORBIT (Technology spectrum orbit)
-      { x: 0, y: -450, z: 2100 },    // 7: CHAT (Contact Convergence)
-    ];
-
-    // Core gateway custom premium names matching each page menu item
-    const gatewayNames = [
-      "GATEWAY_HERO_INIT",
-      "GATEWAY_ABOUT_SUMMARY",
-      "GATEWAY_TIMELINE_TRACK",
-      "GATEWAY_SKILLS_MATRIX",
-      "GATEWAY_FLAGS_COMPLIANCE",
-      "GATEWAY_CODE_SCHEMATICS",
-      "GATEWAY_ORBIT_SPECTRUM",
-      "GATEWAY_CHAT_CONVERGENCE",
-    ];
-
-    // Build dense clusters for each hub to form immersive 3D meshes
-    sectionHubs.forEach((hub, idx) => {
-      // 1. Central focal gateway node
-      nodes.push({
-        x: hub.x,
-        y: hub.y,
-        z: hub.z,
-        baseX: hub.x,
-        baseY: hub.y,
-        baseZ: hub.z,
-        size: 18 + Math.random() * 8, // Prominent hubs for geodesic drawing
-        color: '#06b6d4',
-        name: gatewayNames[idx] || `CORE_GATEWAY_0${idx + 1}`,
-        pulseSpeed: 0.012 + Math.random() * 0.008,
-        pulsePhase: Math.random() * Math.PI * 2,
-        clusterId: idx,
-      });
-
-      // 2. High density satellites
-      const satelliteCount = 15 + Math.floor(Math.random() * 5);
-      for (let s = 0; s < satelliteCount; s++) {
-        const radius = 100 + Math.random() * 210;
-        const theta = Math.random() * Math.PI * 2;
-        const phi = Math.acos(Math.random() * 2 - 1);
-
-        const x = hub.x + radius * Math.sin(phi) * Math.cos(theta);
-        const y = hub.y + radius * Math.sin(phi) * Math.sin(theta);
-        const z = hub.z + radius * Math.cos(phi);
-
-        nodes.push({
-          x,
-          y,
-          z,
-          baseX: x,
-          baseY: y,
-          baseZ: z,
-          size: 2.8 + Math.random() * 4.8,
-          color: colors[s % colors.length],
-          pulseSpeed: 0.02 + Math.random() * 0.03,
-          pulsePhase: Math.random() * Math.PI * 2,
-          clusterId: idx,
-        });
-      }
-    });
-
-    // Generate physical connectivities
-    const connections: { from: number; to: number; intensity: number }[] = [];
-    const maxConnectionDistance = 330;
-
-    for (let i = 0; i < nodes.length; i++) {
-      const neighbours = nodes
-        .map((node, idx) => ({ idx, dist: Math.hypot(node.x - nodes[i].x, node.y - nodes[i].y, node.z - nodes[i].z) }))
-        .filter((item) => item.idx !== i)
-        .sort((a, b) => a.dist - b.dist);
-
-      // Connect up to 4 closest neighbors to create crystalline grids
-      for (let k = 0; k < Math.min(4, neighbours.length); k++) {
-        const target = neighbours[k];
-        if (target.dist < maxConnectionDistance) {
-          const alreadyLinked = connections.some(
-            (c) => (c.from === i && c.to === target.idx) || (c.from === target.idx && c.to === i)
-          );
-          if (!alreadyLinked) {
-            connections.push({
-              from: i,
-              to: target.idx,
-              intensity: 0.20 + (1.0 - target.dist / maxConnectionDistance) * 0.60,
-            });
-          }
-        }
-      }
-    }
-
-    // Populate advanced Comet Data Packets sliding on connections
-    const packets: DataPacket[] = [];
-    const maxPackets = 60;
-    for (let p = 0; p < maxPackets; p++) {
-      const conn = connections[Math.floor(Math.random() * connections.length)];
-      if (conn) {
-        packets.push({
-          fromIdx: conn.from,
-          toIdx: conn.to,
-          progress: Math.random(),
-          speed: 0.0035 + Math.random() * 0.0085,
-          color: nodes[conn.from].color,
-        });
-      }
-    }
-
-    // Seed continuous fine microscopic particles/sparks (Starfield atmospheric layer)
-    const sparks: AmbientSpark[] = [];
-    const maxSparks = 200;
-    for (let s = 0; s < maxSparks; s++) {
-      sparks.push({
-        x: (Math.random() - 0.5) * 1800,
-        y: (Math.random() - 0.5) * 1400,
-        z: Math.random() * 3200,
-        speedX: (Math.random() - 0.5) * 0.35,
-        speedY: (Math.random() - 0.5) * 0.35,
-        speedZ: -0.15 - Math.random() * 0.55,
-        size: 0.5 + Math.random() * 1.5,
-        brightness: 0.20 + Math.random() * 0.60,
-        phase: Math.random() * Math.PI * 2,
-      });
-    }
-
-    nodesRef.current = nodes;
-    connectionsRef.current = connections;
-    packetsRef.current = packets;
-    sparksRef.current = sparks;
-
-    // 3D-to-2D Perspective projection matrix conversion
-    const project = (pt: { x: number; y: number; z: number }, cam: typeof cameraRef.current) => {
-      const dx = pt.x - cam.x;
-      const dy = pt.y - cam.y;
-      const dz = pt.z - cam.z;
-
-      const cosX = Math.cos(cam.rx);
-      const sinX = Math.sin(cam.rx);
-      const cosY = Math.cos(cam.ry);
-      const sinY = Math.sin(cam.ry);
-
-      // Rotate around Y Axis (Yaw)
-      const x1 = dx * cosY - dz * sinY;
-      const z1 = dx * sinY + dz * cosY;
-
-      // Rotate around X Axis (Pitch)
-      const y2 = dy * cosX - z1 * sinX;
-      const z2 = dy * sinX + z1 * cosX;
-
-      const fov = 460; 
-      if (z2 <= 20) return null; 
-
-      const scale = fov / z2;
-      const screenX = width / 2 + x1 * scale;
-      const screenY = height / 2 + y2 * scale;
-
-      return {
-        x: screenX,
-        y: screenY,
-        scale,
-        depth: z2,
-      };
-    };
-
     let tick = 0;
 
-    // HIGH PERFORMANCE SINGLE-LOOP RENDER FRAME
-    const render = () => {
+    // Aspect cover calculator for drawing images nicely on full screens
+    const drawImageCover = (c: CanvasRenderingContext2D, img: HTMLImageElement) => {
+      const imgWidth = img.naturalWidth || img.width;
+      const imgHeight = img.naturalHeight || img.height;
+      if (!imgWidth || !imgHeight) return;
+
+      const r = Math.max(width / imgWidth, height / imgHeight);
+      const nw = imgWidth * r;
+      const nh = imgHeight * r;
+      const cx = (width - nw) / 2;
+      const cy = (height - nh) / 2;
+
+      c.drawImage(img, cx, cy, nw, nh);
+    };
+
+    // Core continuous drawing loop (Stable continuous 60FPS)
+    const drawFrame = () => {
       tick++;
 
-      // Deep atmospheric space background tone
-      ctx.fillStyle = '#020617';
-      ctx.fillRect(0, 0, width, height);
-
-      // Fetch live reactive state targets from refs
-      const targetScrollProgress = scrollProgressRef.current;
+      // 1. SYSTEM LERP TRANSITIONS FOR PERFECT SMOOTH SCROLL SCRUBBING
+      const targetScroll = scrollProgressRef.current;
       const activeSec = activeSectionRef.current;
+      const progressDiff = targetScroll - lerpedScrollProgressRef.current;
+      
+      // Extremely low lerping factor (0.012) completely filters mouse wheel velocity clicks
+      const spaceScrollLerp = 0.012;
+      lerpedScrollProgressRef.current += progressDiff * spaceScrollLerp;
 
-      // Slower, luxurious scroll interpolation damping to prevent rapid scroll jumps (Cinematic Easing)
-      const scrollLerpFactor = 0.012;
-      lerpedScrollProgressRef.current += (targetScrollProgress - lerpedScrollProgressRef.current) * scrollLerpFactor;
+      // Track travel delta speed to fuel hyperspace warping effects
+      const instSpeed = lerpedScrollProgressRef.current - lastScrollProgressRef.current;
+      lastScrollProgressRef.current = lerpedScrollProgressRef.current;
+      scrollSpeedRef.current += (instSpeed - scrollSpeedRef.current) * 0.08;
 
-      // Mouse drag vectors interpolation
-      const mouse = internalMouseRef.current;
-      mouse.x += (mouse.targetX - mouse.x) * 0.07;
-      mouse.y += (mouse.targetY - mouse.y) * 0.07;
+      // Parallax inertia for cursor vectors
+      const mouse = mouseRef.current;
+      mouse.x += (mouse.targetX - mouse.x) * 0.02;
+      mouse.y += (mouse.targetY - mouse.y) * 0.02;
 
-      // 1. CALCULATE CAMERA MOVEMENT THREADED BY SMOOTHENED SCROLL
-      const currentScrollIndex = lerpedScrollProgressRef.current * (sectionHubs.length - 1);
-      const baseIndex = Math.floor(currentScrollIndex);
-      const nextIndex = Math.ceil(currentScrollIndex);
-      const interpFactor = currentScrollIndex - baseIndex;
+      const mouseOffsetX = (mouse.x - width / 2) * 0.15;
+      const mouseOffsetY = (mouse.y - height / 2) * 0.15;
 
-      const baseHub = sectionHubs[baseIndex] || sectionHubs[0];
-      const nextHub = sectionHubs[nextIndex] || baseHub;
+      const currentLoc = lerpedScrollProgressRef.current;
 
-      // Gentle coordinate path calculations between hubs
-      const camTargetX = baseHub.x + (nextHub.x - baseHub.x) * interpFactor;
-      const camTargetY = baseHub.y + (nextHub.y - baseHub.y) * interpFactor;
-      const camTargetZ = (baseHub.z + (nextHub.z - baseHub.z) * interpFactor) - 340;
+      // check if sequence is loaded
+      const hasSequence = imagesRef.current.length > 0;
 
-      const cam = cameraRef.current;
-      // Interpolate camera slowly to completely smooth out scroll-wheel speed bursts
-      cam.x += (camTargetX - cam.x) * 0.045;
-      cam.y += (camTargetY - cam.y) * 0.045;
-      cam.z += (camTargetZ - cam.z) * 0.045;
+      if (hasSequence) {
+        // --- MODE A: HIGH PRESTIGE CONTROLLED FRAME SEQUENCE SCRUBBER ---
+        ctx.clearRect(0, 0, width, height);
 
-      // Subtle breathing oscillations
-      const breathYaw = Math.sin(tick * 0.004) * 22;
-      const breathPitch = Math.cos(tick * 0.0035) * 16;
-      const mouseOffsetLimitX = (mouse.x - width / 2) * 0.45;
-      const mouseOffsetLimitY = (mouse.y - height / 2) * 0.35;
+        // Map scroll location (0 to 1) linearly to cached array indexes
+        const frameIndex = Math.min(
+          imagesRef.current.length - 1,
+          Math.max(0, Math.floor(currentLoc * (imagesRef.current.length - 1)))
+        );
 
-      const activeCam = {
-        x: cam.x + breathYaw + mouseOffsetLimitX * 0.18,
-        y: cam.y + breathPitch + mouseOffsetLimitY * 0.18,
-        z: cam.z,
-        rx: (mouseOffsetLimitY * -0.0001) + Math.sin(tick * 0.002) * 0.012,
-        ry: (mouseOffsetLimitX * -0.0001) + Math.cos(tick * 0.0015) * 0.012,
-      };
-
-      // 2. DRAW STARFIELD AMBIENT DUST
-      const fineSparks = sparksRef.current;
-      fineSparks.forEach((spark) => {
-        if (spark.z <= activeCam.z) {
-          spark.z = activeCam.z + 2100 + Math.random() * 500;
-          spark.x = activeCam.x + (Math.random() - 0.5) * 1800;
-          spark.y = activeCam.y + (Math.random() - 0.5) * 1400;
+        const activeImg = imagesRef.current[frameIndex];
+        if (activeImg && activeImg.complete) {
+          drawImageCover(ctx, activeImg);
+        } else {
+          // Micro fallback if specific frames are still buffer loading
+          ctx.fillStyle = '#020617';
+          ctx.fillRect(0, 0, width, height);
         }
 
-        const proj = project(spark, activeCam);
-        if (proj) {
-          const depthFadeValue = Math.max(0, 1 - proj.depth / 1900);
-          const flickerOscillation = spark.brightness * (0.6 + Math.sin(tick * 0.035 + spark.phase) * 0.4);
+      } else {
+        // --- MODE B: INTERACTIVE CINEMATIC 3D PLANETS & STARFIELD ---
+        ctx.fillStyle = '#020617';
+        ctx.fillRect(0, 0, width, height);
+
+        // a. Draw Shooters
+        if (Math.random() < 0.012 && shootingStarsRef.current.length < 5) {
+          shootingStarsRef.current.push({
+            x: Math.random() * width,
+            y: Math.random() * height * 0.4,
+            length: 80 + Math.random() * 150,
+            speed: 15 + Math.random() * 25,
+            angle: Math.PI / 6 + Math.random() * (Math.PI / 12),
+            opacity: 0.8 + Math.random() * 0.2,
+          });
+        }
+
+        ctx.lineWidth = 1.5;
+        const activeShooters = shootingStarsRef.current;
+        for (let s = activeShooters.length - 1; s >= 0; s--) {
+          const ss = activeShooters[s];
+          const dx = Math.cos(ss.angle) * ss.speed;
+          const dy = Math.sin(ss.angle) * ss.speed;
           
           ctx.beginPath();
-          ctx.arc(proj.x, proj.y, spark.size * proj.scale * 1.1, 0, Math.PI * 2);
-          ctx.fillStyle = `rgba(6, 182, 212, ${flickerOscillation * depthFadeValue})`;
-          ctx.fill();
-        }
+          const strokeGrad = ctx.createLinearGradient(ss.x, ss.y, ss.x - dx * 1.5, ss.y - dy * 1.5);
+          strokeGrad.addColorStop(0, `rgba(255, 255, 255, ${ss.opacity})`);
+          strokeGrad.addColorStop(0.3, `rgba(6, 182, 212, ${ss.opacity * 0.6})`);
+          strokeGrad.addColorStop(1, 'rgba(6, 182, 212, 0)');
+          
+          ctx.strokeStyle = strokeGrad;
+          ctx.moveTo(ss.x, ss.y);
+          ctx.lineTo(ss.x - Math.cos(ss.angle) * ss.length, ss.y - Math.sin(ss.angle) * ss.length);
+          ctx.stroke();
 
-        spark.z += spark.speedZ;
-        spark.x += spark.speedX;
-        spark.y += spark.speedY;
-      });
+          ss.x += dx;
+          ss.y += dy;
+          ss.opacity -= 0.022;
 
-      // 3. ANIMATE NODES ORBITAL DRIFTS
-      const loadedNodes = nodesRef.current;
-      loadedNodes.forEach((node) => {
-        node.x = node.baseX + Math.sin(tick * 0.0035 + node.pulsePhase!) * 20;
-        node.y = node.baseY + Math.cos(tick * 0.004 + node.pulsePhase!) * 20;
-        node.z = node.baseZ + Math.sin(tick * 0.0025 + node.pulsePhase!) * 14;
-      });
-
-      // 4. ADVANCED CRYSTAL TRIANGULATION MESH FLUX
-      ctx.lineWidth = 0.5;
-      const hubsCount = sectionHubs.length;
-      for (let c = 0; c < hubsCount; c++) {
-        if (Math.abs(sectionHubs[c].z - activeCam.z) > 1300) continue;
-
-        const clusterNodesIndices: number[] = [];
-        for (let i = 0; i < loadedNodes.length; i++) {
-          if (loadedNodes[i].clusterId === c) {
-            clusterNodesIndices.push(i);
+          if (ss.opacity <= 0 || ss.x > width + 100 || ss.y > height + 100) {
+            activeShooters.splice(s, 1);
           }
         }
 
-        const size = clusterNodesIndices.length;
-        for (let i = 0; i < size; i++) {
-          const idxA = clusterNodesIndices[i];
-          const nodeA = loadedNodes[idxA];
-          const projA = project(nodeA, activeCam);
-          if (!projA) continue;
+        // b. Gaseous space nebulae
+        const nebulae = nebulaCloudsRef.current;
+        nebulae.forEach((cloud, index) => {
+          const driftX = Math.sin(tick * 0.001 * cloud.driftX) * 50;
+          const driftY = Math.cos(tick * 0.001 * cloud.driftY) * 50;
+          const scrollFactor = currentLoc * 300 * (index % 2 === 0 ? 1 : -1);
+          const screenX = cloud.x + driftX + mouseOffsetX * (0.15 + index * 0.05);
+          const screenY = cloud.y + driftY + mouseOffsetY * (0.15 + index * 0.05) - scrollFactor;
 
-          for (let j = i + 1; j < size; j++) {
-            const idxB = clusterNodesIndices[j];
-            const nodeB = loadedNodes[idxB];
-            const distAB = Math.hypot(nodeA.x - nodeB.x, nodeA.y - nodeB.y, nodeA.z - nodeB.z);
-            if (distAB > 250) continue;
+          let activeFadeMultiplier = 1.0;
+          const distToSectionOneTwo = Math.abs(currentLoc - 0.24);
+          if (distToSectionOneTwo < 0.28) {
+            activeFadeMultiplier = 1.0 + (1.0 - distToSectionOneTwo / 0.28) * 1.8;
+          } else {
+            activeFadeMultiplier = 0.55;
+          }
 
-            const projB = project(nodeB, activeCam);
-            if (!projB) continue;
+          const size = cloud.baseSize * (1.0 + currentLoc * 0.24);
+          const nebulaGrad = ctx.createRadialGradient(screenX, screenY, size * 0.05, screenX, screenY, size);
+          nebulaGrad.addColorStop(0, cloud.color.replace('0.0', (0.28 * activeFadeMultiplier).toFixed(3)));
+          nebulaGrad.addColorStop(0.35, cloud.color.replace('0.0', (0.12 * activeFadeMultiplier).toFixed(3)));
+          nebulaGrad.addColorStop(0.7, cloud.color.replace('0.0', (0.04 * activeFadeMultiplier).toFixed(3)));
+          nebulaGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
 
-            for (let k = j + 1; k < size; k++) {
-              const idxC = clusterNodesIndices[k];
-              const nodeC = loadedNodes[idxC];
+          ctx.beginPath();
+          ctx.arc(screenX, screenY, size, 0, Math.PI * 2);
+          ctx.fillStyle = nebulaGrad;
+          ctx.fill();
+        });
 
-              const distAC = Math.hypot(nodeA.x - nodeC.x, nodeA.y - nodeC.y, nodeA.z - nodeC.z);
-              const distBC = Math.hypot(nodeB.x - nodeC.x, nodeB.y - nodeC.y, nodeB.z - nodeC.z);
+        // c. Render 3D flying Starfield with scroll acceleration stretch lines
+        const stars = starsRef.current;
+        const warpEnergy = Math.min(1.0, Math.abs(scrollSpeedRef.current) * 180);
 
-              if (distAC < 250 && distBC < 250) {
-                const projC = project(nodeC, activeCam);
-                if (!projC) continue;
+        stars.forEach((star) => {
+          const constantSpeed = 0.22;
+          const activeStarWarpSpeed = warpEnergy * 32.0;
+          star.z -= (constantSpeed + activeStarWarpSpeed);
 
-                const avgDist = (distAB + distAC + distBC) / 3;
-                const distRatio = Math.max(0, 1.0 - avgDist / 250);
-                const averageDepth = (projA.depth + projB.depth + projC.depth) / 3;
-                const depthFade = Math.max(0, 1.0 - averageDepth / 1500);
+          if (star.z <= 10) {
+            star.z = 2000;
+            star.x = (Math.random() - 0.5) * 3000;
+            star.y = (Math.random() - 0.5) * 3000;
+          }
 
-                let faceOpacity = 0.05 * distRatio * depthFade;
-                // If it is client Hub 0 (Hero page), reduce its brightness significantly to enforce perfect visual clarity
-                if (c === 0) {
-                  faceOpacity *= 0.12; 
-                }
+          const fov = 420;
+          const projX = (star.x + mouseOffsetX * 0.08) * (fov / star.z) + width / 2;
+          const projY = (star.y + mouseOffsetY * 0.08) * (fov / star.z) + height / 2;
 
-                if (faceOpacity > 0.005) {
-                  ctx.beginPath();
-                  ctx.moveTo(projA.x, projA.y);
-                  ctx.lineTo(projB.x, projB.y);
-                  ctx.lineTo(projC.x, projC.y);
-                  ctx.closePath();
+          if (projX >= -50 && projX <= width + 50 && projY >= -50 && projY <= height + 50) {
+            const distanceFade = Math.min(1.0, (2000 - star.z) / 450) * Math.min(1.0, star.z / 200);
+            const twinkle = 0.55 + Math.sin(tick * 0.02 + star.phase) * 0.45;
+            const starScale = (1.0 - star.z / 2000) * star.size * 1.8;
 
-                  ctx.fillStyle = c === activeSec
-                    ? `rgba(6, 182, 212, ${faceOpacity * 1.5})`
-                    : `rgba(37, 99, 235, ${faceOpacity * 0.75})`;
-                  ctx.fill();
-                }
-              }
+            if (warpEnergy > 0.01) {
+              const histZ = star.z + activeStarWarpSpeed * 1.35;
+              const histProjX = (star.x + mouseOffsetX * 0.08) * (fov / histZ) + width / 2;
+              const histProjY = (star.y + mouseOffsetY * 0.08) * (fov / histZ) + height / 2;
+
+              ctx.beginPath();
+              const warpGradient = ctx.createLinearGradient(projX, projY, histProjX, histProjY);
+              warpGradient.addColorStop(0, star.color);
+              warpGradient.addColorStop(1, 'rgba(6, 182, 212, 0)');
+              
+              ctx.strokeStyle = warpGradient;
+              ctx.lineWidth = Math.max(0.65, starScale * 0.7);
+              ctx.moveTo(projX, projY);
+              ctx.lineTo(histProjX, histProjY);
+              ctx.stroke();
+            } else {
+              ctx.beginPath();
+              ctx.arc(projX, projY, Math.max(0.5, starScale), 0, Math.PI * 2);
+              ctx.fillStyle = star.color;
+              ctx.globalAlpha = distanceFade * twinkle;
+              ctx.fill();
+              ctx.globalAlpha = 1.0;
             }
           }
+        });
+
+        // d. Earthlike Ice Giant Gas planet orbiting past camera (Sections 2 to 5)
+        const planetBaseX = width * 0.72;
+        const planetBaseY = height * 0.45;
+
+        let planetScale = 0;
+        let planetOpacity = 0;
+        let planetOffsetY = 0;
+        let planetOffsetX = 0;
+
+        if (currentLoc > 0.12) {
+          const pProgress = (currentLoc - 0.12) / 0.88;
+          planetOpacity = Math.sin(pProgress * Math.PI);
+          planetScale = 45 + Math.pow(pProgress, 1.4) * 220; 
+          planetOffsetX = -Math.pow(pProgress, 1.1) * (width * 0.5);
+          planetOffsetY = -Math.sin(pProgress * Math.PI) * 120 + (pProgress * height * 0.6);
+        }
+
+        if (planetScale > 1.5 && planetOpacity > 0.01) {
+          const pX = planetBaseX + planetOffsetX + mouseOffsetX * 0.22;
+          const pY = planetBaseY + planetOffsetY + mouseOffsetY * 0.22;
+          
+          ctx.save();
+
+          const atmosphereSize = planetScale * 1.25;
+          const atmosphereGlow = ctx.createRadialGradient(pX, pY, planetScale * 0.9, pX, pY, atmosphereSize);
+          atmosphereGlow.addColorStop(0, 'rgba(6, 182, 212, 0.45)');
+          atmosphereGlow.addColorStop(0.3, 'rgba(6, 182, 212, 0.22)');
+          atmosphereGlow.addColorStop(0.7, 'rgba(37, 99, 235, 0.08)');
+          atmosphereGlow.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+
+          ctx.beginPath();
+          ctx.arc(pX, pY, atmosphereSize, 0, Math.PI * 2);
+          ctx.fillStyle = atmosphereGlow;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(pX, pY, planetScale, 0, Math.PI * 2);
+          ctx.clip();
+
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(pX - planetScale * 1.5, pY - planetScale * 1.5, planetScale * 3, planetScale * 3);
+
+          const timeRotation = tick * 0.0016;
+          ctx.strokeStyle = 'rgba(6, 182, 212, 0.28)';
+          ctx.lineWidth = planetScale * 0.06;
+          
+          for (let b = -4; b <= 4; b++) {
+            const latY = pY + b * (planetScale * 0.22);
+            const wavePhase = timeRotation + b * 0.65;
+            const latWidth = Math.sqrt(Math.max(0, planetScale * planetScale - (b * planetScale * 0.22) * (b * planetScale * 0.22)));
+
+            ctx.beginPath();
+            for (let sx = -latWidth; sx <= latWidth; sx += 5) {
+              const worldX = pX + sx;
+              const waveY = latY + Math.sin(sx * 0.02 + wavePhase) * (planetScale * 0.08);
+              if (sx === -latWidth) {
+                ctx.moveTo(worldX, waveY);
+              } else {
+                ctx.lineTo(worldX, waveY);
+              }
+            }
+            ctx.stroke();
+          }
+
+          ctx.strokeStyle = 'rgba(6, 182, 212, 0.09)';
+          ctx.lineWidth = 1.0;
+          const gridRotPhase = tick * 0.0007;
+          for (let g = 0; g < 12; g++) {
+            const gridAngle = (g * Math.PI) / 12 + gridRotPhase;
+            const ellipseWidth = Math.abs(planetScale * Math.sin(gridAngle));
+            ctx.beginPath();
+            ctx.ellipse(pX, pY, ellipseWidth, planetScale, 0, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+
+          const shadowX = pX - planetScale * 0.45;
+          const shadowY = pY + planetScale * 0.45;
+          const shadowGrad = ctx.createRadialGradient(shadowX, shadowY, planetScale * 0.3, shadowX, shadowY, planetScale * 2.1);
+          shadowGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+          shadowGrad.addColorStop(0.35, 'rgba(2, 6, 23, 0.28)');
+          shadowGrad.addColorStop(0.60, 'rgba(2, 6, 23, 0.82)');
+          shadowGrad.addColorStop(0.85, 'rgba(2, 6, 23, 0.98)');
+          shadowGrad.addColorStop(1.0, 'rgba(2, 6, 23, 1.00)');
+
+          ctx.beginPath();
+          ctx.arc(pX, pY, planetScale * 1.05, 0, Math.PI * 2);
+          ctx.fillStyle = shadowGrad;
+          ctx.fill();
+
+          ctx.restore();
+
+          // e. Space Rings
+          ctx.save();
+          ctx.strokeStyle = 'rgba(6, 182, 212, 0.24)';
+          ctx.lineWidth = planetScale * 0.12;
+
+          const ringWidthX = planetScale * 2.3;
+          const ringHeightY = planetScale * 0.45;
+          const ringAngle = -Math.PI / 8;
+
+          ctx.translate(pX, pY);
+          ctx.rotate(ringAngle);
+
+          const ringCol1 = ctx.createLinearGradient(-ringWidthX, 0, ringWidthX, 0);
+          ringCol1.addColorStop(0, 'rgba(6, 182, 212, 0)');
+          ringCol1.addColorStop(0.3, 'rgba(6, 182, 212, 0.18)');
+          ringCol1.addColorStop(0.5, 'rgba(255, 255, 255, 0.35)');
+          ringCol1.addColorStop(0.7, 'rgba(37, 99, 235, 0.18)');
+          ringCol1.addColorStop(1, 'rgba(6, 182, 212, 0)');
+
+          ctx.beginPath();
+          ctx.ellipse(0, 0, ringWidthX, ringHeightY, 0, 0, Math.PI);
+          ctx.strokeStyle = ringCol1;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.ellipse(0, 0, ringWidthX * 0.85, ringHeightY * 0.85, 0, 0, Math.PI);
+          ctx.strokeStyle = 'rgba(124, 58, 237, 0.15)';
+          ctx.lineWidth = planetScale * 0.04;
+          ctx.stroke();
+
+          ctx.restore();
         }
       }
 
-      // 5. DRAW CONCENTRIC NEON GLOW-TUBE GLASS AXONS (Dual-Pass)
-      const loadedConnections = connectionsRef.current;
-      loadedConnections.forEach((conn) => {
-        const fromPt = loadedNodes[conn.from];
-        const toPt = loadedNodes[conn.to];
+      // --- SHARED FOREGROUND HUD GRAPHIC METRICS OVERLAYS ---
+      const labels = [
+        "SECTOR_INIT_HERO",
+        "SECTOR_BIO_SUMMARY",
+        "SECTOR_TIMELINE_SERIES",
+        "SECTOR_SKILLS_GRID",
+        "SECTOR_FLAGS_COMPLIANCE",
+        "SECTOR_CODE_SCHEMATICS",
+        "SECTOR_ORBITAL_SPECTRUM",
+        "SECTOR_CHAT_CONVERGENCE",
+      ];
+      const activeLabel = labels[activeSec] || "SECTOR_SYSTEM_CORES";
 
-        const projA = project(fromPt, activeCam);
-        const projB = project(toPt, activeCam);
+      ctx.fillStyle = 'rgba(6, 182, 212, 0.45)';
+      ctx.font = 'bold 11px "JetBrains Mono", monospace';
+      ctx.fillText(`LOCATION: ${activeLabel} // DEPTH_COORD::${Math.floor(currentLoc * 10000)}m`, 32, height - 32);
 
-        if (projA && projB) {
-          const averageDepth = (projA.depth + projB.depth) / 2;
-          const depthFadeRatio = Math.max(0, 1 - averageDepth / 1500);
+      const laserY = (Math.sin(tick * 0.015) + 1) * 0.5 * height;
+      ctx.fillStyle = 'rgba(6, 182, 212, 0.024)';
+      ctx.fillRect(0, laserY, width, 1.5);
 
-          if (depthFadeRatio > 0.01) {
-            let relativeAlpha = depthFadeRatio * conn.intensity * 0.18;
-            
-            // Make Hero neural network lines extremely dark/subtle to contrast properly with Name & Intro
-            if (fromPt.clusterId === 0 || toPt.clusterId === 0) {
-              relativeAlpha *= 0.15;
-            }
-
-            const inActiveWorkspace = fromPt.clusterId === activeSec || toPt.clusterId === activeSec;
-            if (inActiveWorkspace && fromPt.clusterId !== 0) {
-              relativeAlpha = Math.min(0.38, relativeAlpha * 1.6);
-            }
-
-            // PASS 1: Broad semi-transparent ambient glass-sheath tube glow
-            ctx.beginPath();
-            ctx.moveTo(projA.x, projA.y);
-            ctx.lineTo(projB.x, projB.y);
-            ctx.lineWidth = inActiveWorkspace && fromPt.clusterId !== 0 ? 4.5 : 2.5;
-            ctx.strokeStyle = hexToRgba(fromPt.color, relativeAlpha * 0.35);
-            ctx.stroke();
-
-            // PASS 2: Super sharp high-brightness internal copper core stream
-            ctx.beginPath();
-            ctx.moveTo(projA.x, projA.y);
-            ctx.lineTo(projB.x, projB.y);
-            const connectionGradient = ctx.createLinearGradient(projA.x, projA.y, projB.x, projB.y);
-            connectionGradient.addColorStop(0, hexToRgba(fromPt.color, relativeAlpha * 0.8));
-            connectionGradient.addColorStop(1, hexToRgba(toPt.color, relativeAlpha * 0.8));
-            ctx.lineWidth = inActiveWorkspace && fromPt.clusterId !== 0 ? 0.85 : 0.45;
-            ctx.strokeStyle = connectionGradient;
-            ctx.stroke();
-          }
-        }
-      });
-
-      // 6. PROCESS FLUID DATA COMET SIGNAL RIPPLES
-      const loadedPackets = packetsRef.current;
-      loadedPackets.forEach((packet) => {
-        packet.progress += packet.speed;
-        if (packet.progress >= 1.0) {
-          packet.progress = 0;
-          const currentBranches = loadedConnections.filter(
-            (c) => c.from === packet.toIdx || c.to === packet.toIdx
-          );
-          if (currentBranches.length > 0) {
-            const nextPath = currentBranches[Math.floor(Math.random() * currentBranches.length)];
-            packet.fromIdx = packet.toIdx;
-            packet.toIdx = nextPath.from === packet.toIdx ? nextPath.to : nextPath.from;
-          } else {
-            packet.progress = Math.random();
-          }
-        }
-
-        const startNode = loadedNodes[packet.fromIdx];
-        const endNode = loadedNodes[packet.toIdx];
-
-        // Soften comets on the Hero network so they don't flare on dark backdrop
-        if (startNode.clusterId === 0) return;
-
-        const pkX = startNode.x + (endNode.x - startNode.x) * packet.progress;
-        const pkY = startNode.y + (endNode.y - startNode.y) * packet.progress;
-        const pkZ = startNode.z + (endNode.z - startNode.z) * packet.progress;
-
-        const proj = project({ x: pkX, y: pkY, z: pkZ }, activeCam);
-        if (proj) {
-          const depthFadeValue = Math.max(0, 1 - proj.depth / 1500);
-          if (depthFadeValue > 0.02) {
-            const baseRadius = Math.max(1.6, 3.4 * proj.scale);
-
-            // Glowing tail trailing back onto the wire
-            const projStart = project(startNode, activeCam);
-            if (projStart) {
-              const trailGradient = ctx.createLinearGradient(proj.x, proj.y, projStart.x, projStart.y);
-              trailGradient.addColorStop(0, hexToRgba(packet.color, 0.95 * depthFadeValue));
-              trailGradient.addColorStop(0.45, hexToRgba(packet.color, 0.25 * depthFadeValue));
-              trailGradient.addColorStop(1.0, 'rgba(0,0,0,0)');
-
-              ctx.beginPath();
-              ctx.moveTo(proj.x, proj.y);
-              ctx.lineTo(
-                proj.x + (projStart.x - proj.x) * Math.min(packet.progress, 0.20),
-                proj.y + (projStart.y - proj.y) * Math.min(packet.progress, 0.20)
-              );
-              ctx.lineWidth = baseRadius * 1.6;
-              ctx.strokeStyle = trailGradient;
-              ctx.stroke();
-            }
-
-            // High brightness comet center
-            ctx.beginPath();
-            ctx.arc(proj.x, proj.y, baseRadius, 0, Math.PI * 2);
-            ctx.shadowBlur = baseRadius * 4.5;
-            ctx.shadowColor = packet.color;
-            ctx.fillStyle = '#ffffff';
-            ctx.fill();
-            ctx.shadowBlur = 0;
-          }
-        }
-      });
-
-      // 7. RENDERING HUBS (As Rotating Geodesic Spheres) & SATELLITE NODES
-      loadedNodes.forEach((node) => {
-        const proj = project(node, activeCam);
-        if (!proj) return;
-
-        const depthFadeValue = Math.max(0, 1 - proj.depth / 1500);
-        if (depthFadeValue <= 0.01) return;
-
-        // Apply severe darken factor on Hero network elements for ultimate high-end page contrast
-        let finalDepthFade = depthFadeValue;
-        if (node.clusterId === 0) {
-          finalDepthFade *= 0.16;
-        }
-
-        const centerRadius = Math.max(1.5, node.size * proj.scale);
-        const noisePulseValue = 1.0 + Math.sin(tick * node.pulseSpeed! + node.pulsePhase!) * 0.15;
-
-        // Draw live status coordinates and labels
-        if (node.name && proj.scale > 0.42) {
-          // Keep label visibility dim/readable
-          ctx.fillStyle = node.clusterId === 0 ? 'rgba(255, 255, 255, 0.20)' : 'rgba(255, 255, 255, 0.45)';
-          ctx.font = `bold ${Math.floor(9.5 * proj.scale)}px "JetBrains Mono", monospace`;
-          ctx.fillText(`[ ${node.name} ]`, proj.x + centerRadius + 10, proj.y + 2);
-
-          ctx.fillStyle = node.clusterId === 0 ? 'rgba(6, 182, 212, 0.10)' : 'rgba(6, 182, 212, 0.30)';
-          ctx.font = `500 ${Math.floor(6.5 * proj.scale)}px "JetBrains Mono", monospace`;
-          ctx.fillText(`SEC_V_COORD::[X:${Math.floor(node.x)} Y:${Math.floor(node.y)} Z:${Math.floor(node.z)}]`, proj.x + centerRadius + 10, proj.y + 11);
-        }
-
-        // Draw node item based on type
-        if (node.name) {
-          // --- MASTER CORE HUB: ROTATING 3D WIREFRAME GEODESIC SPHERE ---
-          const globTick = tick * 0.016 + node.pulsePhase!;
-          ctx.strokeStyle = hexToRgba(node.color, finalDepthFade * 0.7);
-          ctx.lineWidth = 1.2;
-
-          // Pass 1: Circular boundary ring
-          ctx.beginPath();
-          ctx.arc(proj.x, proj.y, centerRadius, 0, Math.PI * 2);
-          ctx.stroke();
-
-          // Pass 2: Rotating longitudinal ellipses forming the wire cage
-          const ellipseCount = 4;
-          for (let e = 0; e < ellipseCount; e++) {
-            const rot = globTick + (e * Math.PI) / ellipseCount;
-            const xRadius = centerRadius * Math.sin(rot);
-            const yRadius = centerRadius;
-            
-            ctx.beginPath();
-            ctx.ellipse(proj.x, proj.y, Math.abs(xRadius), yRadius, 0, 0, Math.PI * 2);
-            ctx.stroke();
-          }
-
-          // Pass 3: Horizontally stacked latitude ellipses
-          const latitudeLines = [-0.5, 0, 0.5];
-          latitudeLines.forEach((yPct) => {
-            const h = centerRadius * yPct;
-            const rLat = centerRadius * Math.sqrt(1 - yPct * yPct);
-            ctx.beginPath();
-            ctx.ellipse(proj.x, proj.y + h, rLat, rLat * 0.28, 0, 0, Math.PI * 2);
-            ctx.stroke();
-          });
-
-          // Outer bloom halo aura
-          ctx.beginPath();
-          const pGlow = centerRadius * 2.3 * noisePulseValue;
-          const masterGlow = ctx.createRadialGradient(proj.x, proj.y, centerRadius * 0.1, proj.x, proj.y, pGlow);
-          masterGlow.addColorStop(0, hexToRgba(node.color, finalDepthFade * 0.45));
-          masterGlow.addColorStop(0.4, hexToRgba(node.color, finalDepthFade * 0.12));
-          masterGlow.addColorStop(1.0, 'rgba(0,0,0,0)');
-          ctx.arc(proj.x, proj.y, pGlow, 0, Math.PI * 2);
-          ctx.fillStyle = masterGlow;
-          ctx.fill();
-
-          // Spark central core focal point inside the wire cage
-          ctx.beginPath();
-          ctx.arc(proj.x, proj.y, centerRadius * 0.28, 0, Math.PI * 2);
-          ctx.fillStyle = node.clusterId === 0 ? 'rgba(255, 255, 255, 0.25)' : '#ffffff';
-          ctx.shadowBlur = node.clusterId === 0 ? 2 : 12;
-          ctx.shadowColor = node.color;
-          ctx.fill();
-          ctx.shadowBlur = 0;
-
-        } else {
-          // --- SATELLITE PLAIN NODE ---
-          ctx.beginPath();
-          const glowRadius = centerRadius * 2.2 * noisePulseValue;
-          const auraGrad = ctx.createRadialGradient(proj.x, proj.y, centerRadius * 0.1, proj.x, proj.y, glowRadius);
-          auraGrad.addColorStop(0, hexToRgba(node.color, finalDepthFade * 0.35));
-          auraGrad.addColorStop(0.35, hexToRgba(node.color, finalDepthFade * 0.08));
-          auraGrad.addColorStop(1.0, 'rgba(0,0,0,0)');
-
-          ctx.arc(proj.x, proj.y, glowRadius, 0, Math.PI * 2);
-          ctx.fillStyle = auraGrad;
-          ctx.fill();
-
-          ctx.beginPath();
-          ctx.arc(proj.x, proj.y, centerRadius * 0.50, 0, Math.PI * 2);
-          ctx.fillStyle = node.clusterId === 0 ? 'rgba(255, 255, 255, 0.25)' : '#ffffff';
-          ctx.globalAlpha = finalDepthFade * 0.95;
-          ctx.fill();
-          ctx.globalAlpha = 1.0;
-
-          ctx.beginPath();
-          ctx.arc(proj.x, proj.y, centerRadius * 0.50, 0, Math.PI * 2);
-          ctx.lineWidth = 1.5;
-          ctx.strokeStyle = node.color;
-          ctx.stroke();
-        }
-      });
-
-      // 8. INTERACTIVE MOUSE PLEIADES / CORE SPIDER THREAD GRAPH
-      const maxMouseConnectionDistance = 180;
-      const connectedNodesToMouseCount = 5;
-
-      const closestScreenNodes = loadedNodes
-        .map((n) => {
-          const proj = project(n, activeCam);
-          if (!proj) return null;
-          return {
-            node: n,
-            screenX: proj.x,
-            screenY: proj.y,
-            dist: Math.hypot(proj.x - mouse.x, proj.y - mouse.y),
-            depth: proj.depth,
-          };
-        })
-        .filter((item): item is NonNullable<typeof item> => item !== null && item.dist < maxMouseConnectionDistance)
-        .sort((a, b) => a.dist - b.dist);
-
-      closestScreenNodes.slice(0, connectedNodesToMouseCount).forEach((item) => {
-        const mouseProximityOpacity = (1.0 - item.dist / maxMouseConnectionDistance) * 0.45;
-        const averageDepthFade = Math.max(0, 1.0 - item.depth / 1500);
-        
-        let finalAlpha = mouseProximityOpacity * averageDepthFade;
-        // Do not make high-intensity web connections in the first page (Hero)
-        if (item.node.clusterId === 0) {
-          finalAlpha *= 0.15;
-        }
-
-        if (finalAlpha > 0.02) {
-          ctx.beginPath();
-          ctx.moveTo(mouse.x, mouse.y);
-          ctx.lineTo(item.screenX, item.screenY);
-
-          const mouseConnectionGrad = ctx.createLinearGradient(mouse.x, mouse.y, item.screenX, item.screenY);
-          mouseConnectionGrad.addColorStop(0, `rgba(6, 182, 212, ${finalAlpha})`);
-          mouseConnectionGrad.addColorStop(0.5, `rgba(6, 182, 212, ${finalAlpha * 0.45})`);
-          mouseConnectionGrad.addColorStop(1.0, hexToRgba(item.node.color, finalAlpha * 0.1));
-
-          ctx.lineWidth = 0.55;
-          ctx.strokeStyle = mouseConnectionGrad;
-          ctx.stroke();
-
-          ctx.beginPath();
-          ctx.arc(item.screenX, item.screenY, 2.5, 0, Math.PI * 2);
-          ctx.fillStyle = '#06b6d4';
-          ctx.shadowBlur = item.node.clusterId === 0 ? 0 : 4;
-          ctx.shadowColor = '#06b6d4';
-          ctx.fill();
-          ctx.shadowBlur = 0;
-        }
-      });
-
-      animationFrameId = requestAnimationFrame(render);
+      animFrameId = requestAnimationFrame(drawFrame);
     };
 
-    render();
+    drawFrame();
 
     return () => {
-      cancelAnimationFrame(animationFrameId);
+      cancelAnimationFrame(animFrameId);
       window.removeEventListener('resize', handleResize);
     };
-  }, []); // Static empty mount array guarantees perfect loop integrity!
-
-  // Safe Hexadecimal conversion helper
-  const hexToRgba = (hex: string, alpha: number): string => {
-    let cleanHex = hex.replace('#', '');
-    if (cleanHex.length === 3) {
-      cleanHex = cleanHex.split('').map((c) => c + c).join('');
-    }
-    const rawVal = parseInt(cleanHex, 16);
-    const r = (rawVal >> 16) & 255;
-    const g = (rawVal >> 8) & 255;
-    const b = rawVal & 255;
-    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-  };
+  }, [sequenceValid]);
 
   return (
     <canvas
       ref={canvasRef}
       id="cyber-space-canvas"
       className="fixed inset-0 pointer-events-none z-0 block w-full h-full bg-[#020617]"
-      style={{ mixBlendMode: 'screen' }}
+      style={{ mixBlendMode: sequenceValid ? 'normal' : 'screen' }}
     />
   );
 };
